@@ -68,7 +68,7 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 const sb=supabase.createClient(APP_CONFIG.SUPABASE_URL,APP_CONFIG.SUPABASE_ANON_KEY);
 let students=[],reviews={},checks=new Set(),settings={},editId=null,user=null;
 const $=id=>document.getElementById(id);
-async function login(){await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.href,queryParams:{hd:APP_CONFIG.SCHOOL_DOMAIN}}})}
+async function login(){await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname,queryParams:{hd:APP_CONFIG.SCHOOL_DOMAIN}}})}
 async function logout(){await sb.auth.signOut();location.reload()}
 function tab(t,btn){document.querySelectorAll('nav button[data-t]').forEach(b=>b.classList.toggle('on',b===btn));
 ['master','students','breakfast','stats'].forEach(x=>$('t-'+x).classList.toggle('hide',x!==t));}
