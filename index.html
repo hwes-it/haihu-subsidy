@@ -74,8 +74,8 @@ function tab(t,btn){document.querySelectorAll('nav button[data-t]').forEach(b=>b
 ['master','students','breakfast','stats'].forEach(x=>$('t-'+x).classList.toggle('hide',x!==t));}
 async function init(){const {data}=await sb.auth.getSession();user=data.session?.user;
  if(!user)return;
- const {data:allow}=await sb.from('subsidy_allowed_users').select('email').eq('email',user.email);
- if(!allow?.length){$('login').innerHTML='<p>此帳號不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
+ const {data:allow}=await sb.from('subsidy_allowed_users').select('email').ilike('email',user.email);
+ if(!allow?.length){$('login').innerHTML='<p>此帳號（'+user.email+'）不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
  $('login').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=user.email;
  $('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
 async function loadAll(){const sem=$('semester').value;$('impSem').textContent=sem;
