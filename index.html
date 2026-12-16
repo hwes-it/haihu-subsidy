@@ -2,6 +2,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>海湖國小弱勢生補助整合系統</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="config.js"></script>
 <style>
 body{font-family:"Microsoft JhengHei",sans-serif;margin:0;background:#eef6fb;color:#123}
@@ -35,6 +36,12 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 <p>點格子切換申請／通過；金額依費用標準自動計算（午餐52×天數、早餐45×領用次數、代辦費補助800）。</p>
 </div></section>
 <section id="t-students" class="hide"><div class="card">
+<h3>📥 名單匯入（上傳原本的 Excel）</h3>
+<p>選擇含「審查名單」與「入帳存摺」工作表的 Excel（如 115.xlsx），在您的瀏覽器解析後寫入系統；同班級＋姓名已存在會更新、不重複新增。學期依大總表目前學期（<span id="impSem"></span>）。</p>
+<input type="file" id="impFile" accept=".xlsx,.xls" onchange="previewImport(this)">
+<button class="primary hide" id="impBtn" onclick="doImport()">確認匯入</button>
+<div id="impInfo"></div>
+</div><div class="card">
 <h3>新增／編輯學生（只輸入一次）</h3>
 <input id="f_no" placeholder="學號"><input id="f_class" placeholder="班級 例：一甲">
 <input id="f_name" placeholder="學生姓名"><select id="f_gender"><option value="">性別</option><option>m</option><option>f</option></select>
@@ -71,7 +78,7 @@ async function init(){const {data}=await sb.auth.getSession();user=data.session?
  if(!allow?.length){$('login').innerHTML='<p>此帳號不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
  $('login').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=user.email;
  $('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
-async function loadAll(){const sem=$('semester').value;
+async function loadAll(){const sem=$('semester').value;$('impSem').textContent=sem;
  students=(await sb.from('subsidy_students').select('*').eq('active',true).order('class_name').order('name')).data||[];
  const rv=(await sb.from('subsidy_reviews').select('*').eq('semester',sem)).data||[];
  reviews={};rv.forEach(r=>reviews[r.student_id]=r);
@@ -130,5 +137,78 @@ async function setMakeup(){await sb.from('subsidy_settings').upsert({key:'makeup
 function renderStats(){const c={};students.forEach(s=>(s.identities||[]).forEach(i=>c[i]=(c[i]||0)+1));
  $('idStats').innerHTML=Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<span class="stat">${k}：${v} 人</span>`).join('')||'尚無資料';
  $('passStats').innerHTML=ITEMS.map(([k,n])=>`<span class="stat">${n}通過 ${students.filter(s=>reviews[s.id]?.[k+'_pass']).length} 人</span>`).join('');}
+/* ===== 名單匯入：瀏覽器端解析 Excel，敏感資料不經其他伺服器 ===== */
+let importRows=null;
+const cellStr=v=>v==null?'':String(v).trim();
+function sheetRows(wb,name){return XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:'',raw:false})}
+function findCol(row,keys){for(let i=0;i<row.length;i++){const v=cellStr(row[i]);if(keys.some(k=>v.includes(k)))return i}return -1}
+function parseWorkbook(wb){
+ const reviewName=wb.SheetNames.find(n=>n.includes('審查名單'))||wb.SheetNames[0];
+ const rows=sheetRows(wb,reviewName);
+ let hi=rows.findIndex(r=>findCol(r,['學生姓名'])>=0&&findCol(r,['班級'])>=0);
+ if(hi<0)throw new Error('找不到審查名單表頭（班級／學生姓名）');
+ const head=rows[hi],head2=hi>0?rows[hi-1]:[];
+ const col={class:findCol(head,['班級']),name:findCol(head,['學生姓名']),teacher:findCol(head,['導師']),
+  parent:findCol(head,['家長姓名']),family:findCol(head2,['家庭狀況']),income:findCol(head2,['年收']),
+  docs:findCol(head2,['證明文件'])};
+ const itemCols={};
+ [['breakfast','早餐'],['lunch','午餐'],['book','書籍費'],['agency','代辦費']].forEach(([k,label])=>{
+  const i=findCol(head,[label]);if(i>=0)itemCols[k]={apply:i,pass:i+1}});
+ // 身分類別欄：家長姓名之後、家庭狀況之前
+ const idCols=[];const idEnd=col.family>0?col.family:(itemCols.breakfast?itemCols.breakfast.apply:head.length);
+ for(let i=col.parent+1;i<idEnd;i++)idCols.push(i);
+ // 入帳存摺（依姓名合併）
+ const bank={};const bankName=wb.SheetNames.find(n=>n.includes('入帳存摺'));
+ if(bankName){const br=sheetRows(wb,bankName);
+  const bh=br.findIndex(r=>findCol(r,['學號'])>=0);
+  if(bh>=0){const h=br[bh];const bc={no:findCol(h,['學號']),bankName:findCol(h,['存摺姓名']),
+    bankId:findCol(h,['身分證']),branch:findCol(h,['局號']),account:findCol(h,['帳號'])};
+   for(let r=bh+1;r<br.length;r++){const nm=cellStr(br[r][3])||cellStr(br[r][bc.no+2]);
+    if(nm)bank[nm]={student_no:cellStr(br[r][bc.no]),bank_name:cellStr(br[r][bc.bankName]),
+     bank_id_no:cellStr(br[r][bc.bankId]),bank_branch:cellStr(br[r][bc.branch]),bank_account:cellStr(br[r][bc.account])}}}}
+ const out=[],seen=new Set();let skipped=0;
+ for(let r=hi+1;r<rows.length;r++){const row=rows[r];const name=cellStr(row[col.name]);
+  const cls=cellStr(row[col.class]);
+  if(!name||!cls){if(name||cls)skipped++;continue}
+  const key=cls+'|'+name;if(seen.has(key)){skipped++;continue}seen.add(key);
+  const review={};for(const k in itemCols){review[k+'_apply']=!!cellStr(row[itemCols[k].apply]);
+   review[k+'_pass']=!!cellStr(row[itemCols[k].pass])}
+  out.push({student:{class_name:cls,name,teacher:cellStr(row[col.teacher]),parent_name:cellStr(row[col.parent]),
+   identities:idCols.map(i=>cellStr(row[i])).filter(Boolean),family_status:col.family>=0?cellStr(row[col.family]):'',
+   annual_income:col.income>=0?cellStr(row[col.income]):'',documents:col.docs>=0?cellStr(row[col.docs]):'',
+   ...(bank[name]||{})},review,hasBank:!!bank[name]});}
+ return{rows:out,skipped,sheet:reviewName};}
+async function previewImport(input){const f=input.files[0];if(!f)return;
+ $('impSem').textContent=$('semester').value;$('impInfo').textContent='解析中…';$('impBtn').classList.add('hide');
+ try{const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});
+  const parsed=parseWorkbook(wb);importRows=parsed.rows;
+  const exist=new Set(students.map(s=>(s.class_name||'')+'|'+s.name));
+  const upd=importRows.filter(r=>exist.has(r.student.class_name+'|'+r.student.name)).length;
+  const bankN=importRows.filter(r=>r.hasBank).length;
+  const bf=importRows.filter(r=>r.review.breakfast_pass).length,lu=importRows.filter(r=>r.review.lunch_pass).length;
+  $('impInfo').innerHTML=`<span class="stat">工作表：${parsed.sheet}</span><span class="stat">學生 ${importRows.length} 筆</span>`+
+   `<span class="stat">新增 ${importRows.length-upd}／更新 ${upd}</span><span class="stat">合併存摺 ${bankN} 筆</span>`+
+   `<span class="stat">早餐通過 ${bf}／午餐通過 ${lu}</span>`+(parsed.skipped?`<span class="stat">略過 ${parsed.skipped} 筆（缺班級姓名或重複）</span>`:'');
+  if(importRows.length)$('impBtn').classList.remove('hide');
+ }catch(e){$('impInfo').textContent='解析失敗：'+e.message;importRows=null}}
+async function doImport(){if(!importRows?.length)return;
+ $('impBtn').disabled=true;$('impInfo').textContent='匯入中…';
+ const sem=$('semester').value;let ins=0,upd=0,skip=0;
+ const {data:existing}=await sb.from('subsidy_students').select('id,class_name,name');
+ const map={};(existing||[]).forEach(s=>map[(s.class_name||'')+'|'+s.name]=s.id);
+ for(const r of importRows){try{
+   const clean={};for(const k in r.student){const v=r.student[k];
+    if(Array.isArray(v)?v.length:v!=='')clean[k]=v}
+   clean.updated_at=new Date().toISOString();let sid=map[r.student.class_name+'|'+r.student.name];
+   if(sid){const{error}=await sb.from('subsidy_students').update(clean).eq('id',sid);if(error)throw error;upd++}
+   else{const{data,error}=await sb.from('subsidy_students').insert(clean).select('id').single();
+    if(error)throw error;sid=data.id;ins++}
+   const{error:re}=await sb.from('subsidy_reviews').upsert(
+    {student_id:sid,semester:sem,...r.review},{onConflict:'student_id,semester'});
+   if(re)throw re;
+  }catch(e){skip++;console.error(e)}}
+ $('impInfo').innerHTML=`<span class="stat">匯入完成：新增 ${ins} 筆、更新 ${upd} 筆、略過 ${skip} 筆（學期 ${sem}）</span>`;
+ $('impBtn').disabled=false;$('impBtn').classList.add('hide');importRows=null;$('impFile').value='';
+ await loadAll();}
 init();
 </script></body></html>
