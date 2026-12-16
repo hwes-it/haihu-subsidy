@@ -1,0 +1,134 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>海湖國小弱勢生補助整合系統</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<style>
+body{font-family:"Microsoft JhengHei",sans-serif;margin:0;background:#eef6fb;color:#123}
+header{background:linear-gradient(90deg,#0b6e8c,#1e7a52);color:#fff;padding:14px 18px;font-size:22px;font-weight:900}
+nav{display:flex;gap:8px;padding:10px 14px;flex-wrap:wrap}
+button{border:0;border-radius:10px;padding:9px 16px;background:#fff;cursor:pointer;font-size:16px;box-shadow:0 1px 4px #0002}
+button.on{background:#0b6e8c;color:#fff}button.primary{background:#1e7a52;color:#fff}
+main{padding:0 14px 30px}.card{background:#fff;border-radius:14px;padding:14px;margin:10px 0;box-shadow:0 2px 8px #0001;overflow:auto}
+table{border-collapse:collapse;white-space:nowrap}th,td{border:1px solid #cfe0ea;padding:6px 9px;text-align:center}
+th{background:#dff0f7}.chk{cursor:pointer;font-size:20px;min-width:38px}.chk.yes{color:#0a7d33;font-weight:900}
+.chk.lock{background:#eee;color:#aaa;cursor:not-allowed}.stat{display:inline-block;background:#e6f4ec;border-radius:10px;padding:8px 14px;margin:4px;font-size:17px}
+input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;margin:2px}
+.hide{display:none}.today{background:#fff3cd!important}
+</style></head><body>
+<header>🏫 海湖國小弱勢生補助整合系統</header>
+<div id="login" class="card" style="margin:20px"><p>本系統含學生補助資料，僅限允許名單內的學校帳號登入。</p>
+<button class="primary" onclick="login()">以學校 Google 帳號登入</button></div>
+<div id="app" class="hide">
+<nav>
+<button data-t="master" class="on" onclick="tab('master',this)">📋 大總表</button>
+<button data-t="students" onclick="tab('students',this)">👧 學生主檔</button>
+<button data-t="breakfast" onclick="tab('breakfast',this)">🥣 幸福早餐領用</button>
+<button data-t="stats" onclick="tab('stats',this)">📊 身分別統計</button>
+<span id="who" style="align-self:center"></span>
+<button onclick="logout()">登出</button></nav>
+<main>
+<section id="t-master"><div class="card">
+學期 <input id="semester" value="115上" size="6" onchange="loadAll()">
+<span id="masterStats"></span>
+<table id="masterTbl"></table>
+<p>點格子切換申請／通過；金額依費用標準自動計算（午餐52×天數、早餐45×領用次數、代辦費補助800）。</p>
+</div></section>
+<section id="t-students" class="hide"><div class="card">
+<h3>新增／編輯學生（只輸入一次）</h3>
+<input id="f_no" placeholder="學號"><input id="f_class" placeholder="班級 例：一甲">
+<input id="f_name" placeholder="學生姓名"><select id="f_gender"><option value="">性別</option><option>m</option><option>f</option></select>
+<input id="f_teacher" placeholder="導師"><input id="f_parent" placeholder="家長">
+<input id="f_ids" placeholder="身分別（逗號分隔）例：低收入戶,原住民" size="34">
+<input id="f_family" placeholder="家庭狀況"><input id="f_income" placeholder="年收">
+<input id="f_docs" placeholder="證明文件"><br>
+<input id="f_bankname" placeholder="存摺姓名"><input id="f_bankid" placeholder="身分證字號">
+<input id="f_branch" placeholder="局號"><input id="f_account" placeholder="帳號">
+<button class="primary" onclick="saveStudent()">儲存</button><button onclick="clearForm()">清空</button>
+<table id="stuTbl"></table></div></section>
+<section id="t-breakfast" class="hide"><div class="card">
+<h3>🥣 幸福早餐領用簽到表</h3>
+月份 <input type="month" id="bfMonth" onchange="renderBreakfast()">
+<label><input type="checkbox" id="makeup" onchange="setMakeup()"> 管理員補登開關（允許補登過去）</label>
+<span id="bfInfo"></span>
+<table id="bfTbl"></table>
+<p>點一下格子出現 ✓，再點一下取消。假日／停課日鎖定不供餐。本表不顯示金額。</p>
+</div></section>
+<section id="t-stats" class="hide"><div class="card"><h3>各身分別人數</h3><div id="idStats"></div>
+<h3>各補助通過人數</h3><div id="passStats"></div></div></section>
+</main></div>
+<script>
+const sb=supabase.createClient(APP_CONFIG.SUPABASE_URL,APP_CONFIG.SUPABASE_ANON_KEY);
+let students=[],reviews={},checks=new Set(),settings={},editId=null,user=null;
+const $=id=>document.getElementById(id);
+async function login(){await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.href,queryParams:{hd:APP_CONFIG.SCHOOL_DOMAIN}}})}
+async function logout(){await sb.auth.signOut();location.reload()}
+function tab(t,btn){document.querySelectorAll('nav button[data-t]').forEach(b=>b.classList.toggle('on',b===btn));
+['master','students','breakfast','stats'].forEach(x=>$('t-'+x).classList.toggle('hide',x!==t));}
+async function init(){const {data}=await sb.auth.getSession();user=data.session?.user;
+ if(!user)return;
+ const {data:allow}=await sb.from('subsidy_allowed_users').select('email').eq('email',user.email);
+ if(!allow?.length){$('login').innerHTML='<p>此帳號不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
+ $('login').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=user.email;
+ $('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
+async function loadAll(){const sem=$('semester').value;
+ students=(await sb.from('subsidy_students').select('*').eq('active',true).order('class_name').order('name')).data||[];
+ const rv=(await sb.from('subsidy_reviews').select('*').eq('semester',sem)).data||[];
+ reviews={};rv.forEach(r=>reviews[r.student_id]=r);
+ const ck=(await sb.from('subsidy_breakfast_checks').select('*')).data||[];
+ checks=new Set(ck.map(c=>c.student_id+'|'+c.check_date));
+ const st=(await sb.from('subsidy_settings').select('*')).data||[];
+ settings={};st.forEach(s=>settings[s.key]=s.value);
+ $('makeup').checked=!!settings.makeup_open;
+ renderMaster();renderStudents();renderBreakfast();renderStats();}
+function bfCount(id){let n=0;checks.forEach(k=>{if(k.startsWith(id+'|'))n++});return n}
+function amount(s){const r=reviews[s.id]||{},f=settings.fees||{lunch_price:52,breakfast_price:45,agency_subsidy:800};
+ return (r.breakfast_pass?bfCount(s.id)*(f.breakfast_price||45):0)+(r.agency_pass?(f.agency_subsidy||800):0)}
+const ITEMS=[['breakfast','早餐'],['lunch','午餐'],['book','書籍費'],['agency','代辦費']];
+function renderMaster(){let h='<tr><th>班級</th><th>姓名</th><th>身分別</th>'+ITEMS.map(i=>`<th>${i[1]}申請</th><th>${i[1]}通過</th>`).join('')+'<th>早餐領用</th><th>每生金額</th></tr>';
+ students.forEach(s=>{const r=reviews[s.id]||{};h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${(s.identities||[]).join('、')}</td>`+
+  ITEMS.map(([k])=>['apply','pass'].map(a=>{const col=k+'_'+a;return `<td class="chk ${r[col]?'yes':''}" onclick="toggleReview('${s.id}','${col}')">${r[col]?'✓':''}</td>`}).join('')).join('')+
+  `<td>${bfCount(s.id)}</td><td>${amount(s).toLocaleString()}</td></tr>`});
+ $('masterTbl').innerHTML=h;
+ $('masterStats').innerHTML=`<span class="stat">學生 ${students.length} 人</span>`+ITEMS.map(([k,n])=>`<span class="stat">${n}通過 ${students.filter(s=>reviews[s.id]?.[k+'_pass']).length}</span>`).join('');}
+async function toggleReview(sid,col){const sem=$('semester').value;let r=reviews[sid];
+ if(!r){const {data}=await sb.from('subsidy_reviews').insert({student_id:sid,semester:sem}).select().single();r=data;reviews[sid]=r}
+ const {data}=await sb.from('subsidy_reviews').update({[col]:!r[col]}).eq('id',r.id).select().single();reviews[sid]=data;renderMaster();renderStats();}
+function renderStudents(){$('stuTbl').innerHTML='<tr><th>學號</th><th>班級</th><th>姓名</th><th>導師</th><th>身分別</th><th></th></tr>'+
+ students.map(s=>`<tr><td>${s.student_no||''}</td><td>${s.class_name||''}</td><td>${s.name}</td><td>${s.teacher||''}</td><td>${(s.identities||[]).join('、')}</td>
+ <td><button onclick='editStudent(${JSON.stringify(s.id)})'>編輯</button></td></tr>`).join('')}
+function editStudent(id){const s=students.find(x=>x.id===id);editId=id;
+ const m={f_no:'student_no',f_class:'class_name',f_name:'name',f_gender:'gender',f_teacher:'teacher',f_parent:'parent_name',f_family:'family_status',f_income:'annual_income',f_docs:'documents',f_bankname:'bank_name',f_bankid:'bank_id_no',f_branch:'bank_branch',f_account:'bank_account'};
+ for(const k in m)$(k).value=s[m[k]]||'';$('f_ids').value=(s.identities||[]).join(',');}
+function clearForm(){editId=null;document.querySelectorAll('#t-students input').forEach(i=>i.value='')}
+async function saveStudent(){const row={student_no:$('f_no').value,class_name:$('f_class').value,name:$('f_name').value,gender:$('f_gender').value,
+ teacher:$('f_teacher').value,parent_name:$('f_parent').value,identities:$('f_ids').value.split(/[,，、]/).map(x=>x.trim()).filter(Boolean),
+ family_status:$('f_family').value,annual_income:$('f_income').value,documents:$('f_docs').value,bank_name:$('f_bankname').value,
+ bank_id_no:$('f_bankid').value,bank_branch:$('f_branch').value,bank_account:$('f_account').value,updated_at:new Date().toISOString()};
+ if(!row.name)return alert('請填姓名');
+ if(editId)await sb.from('subsidy_students').update(row).eq('id',editId);else await sb.from('subsidy_students').insert(row);
+ clearForm();loadAll();}
+function isHoliday(d){const day=d.getDay();const iso=d.toISOString().slice(0,10);
+ return day===0||day===6||(settings.holidays||[]).includes(iso)}
+function renderBreakfast(){const [y,m]=$('bfMonth').value.split('-').map(Number);if(!y)return;
+ const days=new Date(y,m,0).getDate(),today=new Date().toISOString().slice(0,10),makeup=$('makeup').checked;
+ let h='<tr><th>班級</th><th>姓名</th><th>本月領取</th>';
+ for(let d=1;d<=days;d++)h+=`<th>${d}</th>`;h+='</tr>';
+ const pass=students.filter(s=>reviews[s.id]?.breakfast_pass);
+ pass.forEach(s=>{let cnt=0;let cells='';
+  for(let d=1;d<=days;d++){const dt=new Date(y,m-1,d),iso=`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+   const on=checks.has(s.id+'|'+iso);if(on)cnt++;
+   const lock=isHoliday(dt)||(!makeup&&iso!==today);
+   cells+=`<td class="chk ${on?'yes':''} ${lock?'lock':''} ${iso===today?'today':''}" ${lock?'':`onclick="toggleCheck('${s.id}','${iso}')"`}>${on?'✓':''}</td>`}
+  h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${cnt}</td>${cells}</tr>`});
+ $('bfTbl').innerHTML=h;$('bfInfo').textContent=`早餐通過 ${pass.length} 人`+(makeup?'（補登模式開啟）':'（僅限今日打勾）');}
+async function toggleCheck(sid,iso){const k=sid+'|'+iso;
+ if(checks.has(k)){await sb.from('subsidy_breakfast_checks').delete().eq('student_id',sid).eq('check_date',iso);checks.delete(k)}
+ else{await sb.from('subsidy_breakfast_checks').insert({student_id:sid,check_date:iso,created_by:user.email});checks.add(k)}
+ renderBreakfast();renderMaster();}
+async function setMakeup(){await sb.from('subsidy_settings').upsert({key:'makeup_open',value:$('makeup').checked});settings.makeup_open=$('makeup').checked;renderBreakfast()}
+function renderStats(){const c={};students.forEach(s=>(s.identities||[]).forEach(i=>c[i]=(c[i]||0)+1));
+ $('idStats').innerHTML=Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<span class="stat">${k}：${v} 人</span>`).join('')||'尚無資料';
+ $('passStats').innerHTML=ITEMS.map(([k,n])=>`<span class="stat">${n}通過 ${students.filter(s=>reviews[s.id]?.[k+'_pass']).length} 人</span>`).join('');}
+init();
+</script></body></html>
