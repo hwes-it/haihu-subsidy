@@ -16,6 +16,7 @@ th{background:#dff0f7}.chk{cursor:pointer;font-size:20px;min-width:38px}.chk.yes
 .chk.lock{background:#eee;color:#aaa;cursor:not-allowed}.stat{display:inline-block;background:#e6f4ec;border-radius:10px;padding:8px 14px;margin:4px;font-size:17px}
 input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;margin:2px}
 .hide{display:none}.today{background:#fff3cd!important}
+.idchecks{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.idchecks label{background:#eef6fb;border:1px solid #bcd;border-radius:10px;padding:7px 10px;cursor:pointer}.idchecks input{margin:0 4px 0 0}
 </style></head><body>
 <header>🏫 海湖國小弱勢生補助整合系統</header>
 <div id="login" class="card" style="margin:20px"><p>本系統含學生補助資料，僅限允許名單內的學校帳號登入。</p>
@@ -52,7 +53,7 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 <input id="f_no" placeholder="學號"><input id="f_class" placeholder="班級 例：一甲">
 <input id="f_name" placeholder="學生姓名"><select id="f_gender"><option value="">性別</option><option>m</option><option>f</option></select>
 <input id="f_teacher" placeholder="導師"><input id="f_parent" placeholder="家長">
-<input id="f_ids" placeholder="身分別（逗號分隔）例：低收入戶,原住民" size="34">
+<div><b>身分別（可複選，所有身分都分一般生／原住民生）：</b><div id="f_idChecks" class="idchecks"></div></div>
 <input id="f_family" placeholder="家庭狀況"><input id="f_income" placeholder="年收">
 <input id="f_docs" placeholder="證明文件"><br>
 <input id="f_bankname" placeholder="存摺姓名"><input id="f_bankid" placeholder="身分證字號">
@@ -120,7 +121,7 @@ async function init(){const {data}=await sb.auth.getSession();user=data.session?
  const {data:allow}=await sb.from('subsidy_allowed_users').select('email').ilike('email',user.email);
  if(!allow?.length){$('login').innerHTML='<p>此帳號（'+user.email+'）不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
  $('login').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=user.email;
- buildSemesters();$('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
+ buildSemesters();buildIdChecks();$('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
 async function loadAll(){const sem=$('semester').value;$('impSem').textContent=sem;
  let q=sb.from('subsidy_students').select('*').order('class_name').order('name');
  if(!$('showInactive')?.checked)q=q.eq('active',true);
@@ -137,8 +138,51 @@ function bfCount(id){let n=0;checks.forEach(k=>{if(k.startsWith(id+'|'))n++});re
 function amount(s){const r=reviews[s.id]||{},f=fees();
  return (r.lunch_pass?(f.lunch_days||84)*(f.lunch_price||52):0)+(r.breakfast_pass?bfCount(s.id)*(f.breakfast_price||45):0)+(r.book_pass?(f.book_fee||0):0)+(r.agency_pass?(f.agency_subsidy||800):0)}
 const ITEMS=[['breakfast','早餐'],['lunch','午餐'],['book','書籍費'],['agency','代辦費']];
+/* ===== 身分別：所有身分分一般生／原住民生 ===== */
+const ID_BASES=['低收','中低','清寒','突遭變故','單親','身障','家長身障','隔代教養'];
+const ID_OPTIONS=[...ID_BASES.flatMap(b=>[b+'/一般生',b+'/原住民生']),'原住民生','一般生'];
+function idBasesIn(text){let t=String(text||'');const out=[];
+ if(/中低/.test(t))out.push('中低');
+ t=t.replace(/中低(收入戶|收入|收)?\d*/g,'');
+ if(/低收/.test(t))out.push('低收');
+ if(/清寒/.test(t))out.push('清寒');
+ if(/變故/.test(t))out.push('突遭變故');
+ if(/單親/.test(t))out.push('單親');
+ if(/家長(身心)?障/.test(t))out.push('家長身障');
+ const t2=t.replace(/家長(身心)?障礙?/g,'');
+ if(/身障|身心障/.test(t2))out.push('身障');
+ if(/隔代/.test(t))out.push('隔代教養');
+ return out}
+/* 舊資料對照：低收=低收/一般生、低收/原=低收/原住民生；
+   一般生/原住民 + 家庭狀況（低收入戶編號、中低編號、家境清寒、家庭變故）也一併判讀，
+   例如 一般生+低收入戶15→低收/一般生、原住民+家境清寒→清寒/原住民生、空白+中低4→中低/一般生。 */
+function normalizeIdentities(ids,family){
+ const raw=(Array.isArray(ids)?ids:[ids]).filter(Boolean).map(x=>String(x).trim()).filter(Boolean);
+ const canonical=raw.filter(x=>ID_OPTIONS.includes(x)&&x.includes('/'));
+ const fam=String(family||'');
+ if(canonical.length){const out=[...new Set(canonical)];
+  if(/變故/.test(fam)&&!out.some(x=>x.startsWith('突遭變故/')))
+   out.push('突遭變故/'+(out.some(x=>x.endsWith('/原住民生'))?'原住民生':'一般生'));
+  return ID_OPTIONS.filter(x=>out.includes(x))}
+ const text=raw.join('、')+'、'+fam;
+ const indig=/原住民|原民生|\/原(?![\u4e00-\u9fff])/.test(text);
+ const suffix=indig?'原住民生':'一般生';
+ const bases=idBasesIn(text);
+ if(bases.length)return ID_OPTIONS.filter(x=>bases.map(b=>b+'/'+suffix).includes(x));
+ if(indig)return['原住民生'];
+ if(raw.some(x=>x==='一般生'))return['一般生'];
+ return[]}
+function studentIds(s){return normalizeIdentities(s.identities,s.family_status)}
+function idCounts(list){const c={};list.forEach(s=>studentIds(s).forEach(i=>c[i]=(c[i]||0)+1));return c}
+function idCountHtml(c){return ID_OPTIONS.filter(k=>c[k]).map(k=>`<span class="stat">${k}：${c[k]} 人</span>`).join('')}
+function buildIdChecks(){$('f_idChecks').innerHTML=ID_OPTIONS.map(o=>
+ `<label><input type="checkbox" class="f_id" value="${o}">${o}</label>`).join('')}
+function setIdChecks(ids){const set=new Set(ids||[]);
+ document.querySelectorAll('.f_id').forEach(c=>c.checked=set.has(c.value))}
+function getIdChecks(){return[...document.querySelectorAll('.f_id:checked')].map(c=>c.value)}
+
 function renderMaster(){let h='<tr><th>班級</th><th>姓名</th><th>身分別</th>'+ITEMS.map(i=>`<th>${i[1]}申請</th><th>${i[1]}通過</th>`).join('')+'<th>早餐領用</th><th>每生金額</th></tr>';
- students.filter(s=>s.active!==false).forEach(s=>{const r=reviews[s.id]||{};h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${(s.identities||[]).join('、')}</td>`+
+ students.filter(s=>s.active!==false).forEach(s=>{const r=reviews[s.id]||{};h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${studentIds(s).join('、')}</td>`+
   ITEMS.map(([k])=>['apply','pass'].map(a=>{const col=k+'_'+a;return `<td class="chk ${r[col]?'yes':''}" onclick="toggleReview('${s.id}','${col}')">${r[col]?'✓':''}</td>`}).join('')).join('')+
   `<td>${bfCount(s.id)}</td><td>${amount(s).toLocaleString()}</td></tr>`});
  $('masterTbl').innerHTML=h;
@@ -147,16 +191,16 @@ async function toggleReview(sid,col){const sem=$('semester').value;let r=reviews
  if(!r){const {data}=await sb.from('subsidy_reviews').insert({student_id:sid,semester:sem}).select().single();r=data;reviews[sid]=r}
  const {data}=await sb.from('subsidy_reviews').update({[col]:!r[col]}).eq('id',r.id).select().single();reviews[sid]=data;renderMaster();renderStats();}
 function renderStudents(){$('stuTbl').innerHTML='<tr><th>學號</th><th>班級</th><th>姓名</th><th>導師</th><th>身分別</th><th>操作</th></tr>'+
- students.map(s=>`<tr><td>${s.student_no||''}</td><td>${s.class_name||''}</td><td>${s.name}</td><td>${s.teacher||''}</td><td>${(s.identities||[]).join('、')}</td>
+ students.map(s=>`<tr><td>${s.student_no||''}</td><td>${s.class_name||''}</td><td>${s.name}</td><td>${s.teacher||''}</td><td>${studentIds(s).join('、')}</td>
  <td><button onclick='editStudent(${JSON.stringify(s.id)})'>編輯</button>
  ${s.active===false?`<button onclick="setActive('${s.id}',true)">恢復</button>`:`<button onclick="setActive('${s.id}',false)">轉出停用</button>`}
  <button onclick="hardship('${s.id}')">突遭變故</button></td></tr>`).join('')}
 function editStudent(id){const s=students.find(x=>x.id===id);editId=id;
  const m={f_no:'student_no',f_class:'class_name',f_name:'name',f_gender:'gender',f_teacher:'teacher',f_parent:'parent_name',f_family:'family_status',f_income:'annual_income',f_docs:'documents',f_bankname:'bank_name',f_bankid:'bank_id_no',f_branch:'bank_branch',f_account:'bank_account'};
- for(const k in m)$(k).value=s[m[k]]||'';$('f_ids').value=(s.identities||[]).join(',');}
-function clearForm(){editId=null;document.querySelectorAll('#t-students input').forEach(i=>i.value='')}
+ for(const k in m)$(k).value=s[m[k]]||'';setIdChecks(studentIds(s));}
+function clearForm(){editId=null;document.querySelectorAll('#t-students input:not([type=checkbox])').forEach(i=>i.value='');setIdChecks([])}
 async function saveStudent(){const row={student_no:$('f_no').value,class_name:$('f_class').value,name:$('f_name').value,gender:$('f_gender').value,
- teacher:$('f_teacher').value,parent_name:$('f_parent').value,identities:$('f_ids').value.split(/[,，、]/).map(x=>x.trim()).filter(Boolean),
+ teacher:$('f_teacher').value,parent_name:$('f_parent').value,identities:getIdChecks(),
  family_status:$('f_family').value,annual_income:$('f_income').value,documents:$('f_docs').value,bank_name:$('f_bankname').value,
  bank_id_no:$('f_bankid').value,bank_branch:$('f_branch').value,bank_account:$('f_account').value,updated_at:new Date().toISOString()};
  if(!row.name)return alert('請填姓名');
@@ -212,8 +256,8 @@ async function toggleCheck(sid,iso){const k=sid+'|'+iso;
  else{await sb.from('subsidy_breakfast_checks').insert({student_id:sid,check_date:iso,created_by:user.email});checks.add(k)}
  renderBreakfast();renderMaster();}
 async function setMakeup(){await sb.from('subsidy_settings').upsert({key:'makeup_open',value:$('makeup').checked});settings.makeup_open=$('makeup').checked;renderBreakfast()}
-function renderStats(){const c={};students.forEach(s=>(s.identities||[]).forEach(i=>c[i]=(c[i]||0)+1));
- $('idStats').innerHTML=Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<span class="stat">${k}：${v} 人</span>`).join('')||'尚無資料';
+function renderStats(){const c=idCounts(students.filter(s=>s.active!==false));
+ $('idStats').innerHTML=idCountHtml(c)||'尚無資料';
  $('passStats').innerHTML=ITEMS.map(([k,n])=>`<span class="stat">${n}通過 ${students.filter(s=>reviews[s.id]?.[k+'_pass']).length} 人</span>`).join('');}
 /* ===== 名單匯入：瀏覽器端解析 Excel，敏感資料不經其他伺服器 ===== */
 let importRows=null;
@@ -252,7 +296,7 @@ function parseWorkbook(wb){
   const review={};for(const k in itemCols){review[k+'_apply']=!!cellStr(row[itemCols[k].apply]);
    review[k+'_pass']=!!cellStr(row[itemCols[k].pass])}
   out.push({student:{class_name:cls,name,teacher:cellStr(row[col.teacher]),parent_name:cellStr(row[col.parent]),
-   identities:idCols.map(i=>cellStr(row[i])).filter(Boolean),family_status:col.family>=0?cellStr(row[col.family]):'',
+   identities:normalizeIdentities(idCols.map(i=>cellStr(row[i])).filter(Boolean),col.family>=0?cellStr(row[col.family]):''),family_status:col.family>=0?cellStr(row[col.family]):'',
    annual_income:col.income>=0?cellStr(row[col.income]):'',documents:col.docs>=0?cellStr(row[col.docs]):'',
    ...(bank[name]||{})},review,hasBank:!!bank[name]});}
  return{rows:out,skipped,sheet:reviewName};}
@@ -266,7 +310,8 @@ async function previewImport(input){const f=input.files[0];if(!f)return;
   const bf=importRows.filter(r=>r.review.breakfast_pass).length,lu=importRows.filter(r=>r.review.lunch_pass).length;
   $('impInfo').innerHTML=`<span class="stat">工作表：${parsed.sheet}</span><span class="stat">學生 ${importRows.length} 筆</span>`+
    `<span class="stat">新增 ${importRows.length-upd}／更新 ${upd}</span><span class="stat">合併存摺 ${bankN} 筆</span>`+
-   `<span class="stat">早餐通過 ${bf}／午餐通過 ${lu}</span>`+(parsed.skipped?`<span class="stat">略過 ${parsed.skipped} 筆（缺班級姓名或重複）</span>`:'');
+   `<span class="stat">早餐通過 ${bf}／午餐通過 ${lu}</span>`+(parsed.skipped?`<span class="stat">略過 ${parsed.skipped} 筆（缺班級姓名或重複）</span>`:'')+
+   '<br>身分別（新分類）：'+idCountHtml(idCounts(importRows.map(r=>r.student)));
   if(importRows.length)$('impBtn').classList.remove('hide');
  }catch(e){$('impInfo').textContent='解析失敗：'+e.message;importRows=null}}
 async function doImport(){if(!importRows?.length)return;
@@ -356,26 +401,23 @@ async function removeBreakfast(sid){const s=students.find(x=>x.id===sid);
  if(!confirm(`取消 ${s.class_name||''} ${s.name} 本學期早餐？\n歷史打勾紀錄保留，之後可再加入。`))return;
  await setBreakfastPass(sid,false);}
 /* ===== 身分別提報（午餐通過且有身分別） ===== */
-function normId(i){return String(i).replace(/\d+$/,'').trim()}
-function reportList(){return students.filter(s=>s.active!==false&&reviews[s.id]?.lunch_pass&&(s.identities||[]).filter(Boolean).length)}
-function reportCounts(list){const c={};list.forEach(s=>[...new Set((s.identities||[]).map(normId).filter(Boolean))]
- .forEach(i=>c[i]=(c[i]||0)+1));return c}
+function reportList(){return students.filter(s=>s.active!==false&&reviews[s.id]?.lunch_pass&&studentIds(s).length)}
+function reportCounts(list){return idCounts(list)}
 function renderReport(){const list=reportList(),c=reportCounts(list);
  $('repSem').textContent=$('semester').value;
- $('repStats').innerHTML=`<span class="stat">提報 ${list.length} 人</span>`+
-  Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<span class="stat">${k}：${v} 人</span>`).join('');
+ $('repStats').innerHTML=`<span class="stat">提報 ${list.length} 人</span>`+idCountHtml(c);
  $('repTbl').innerHTML='<tr><th>編號</th><th>班級</th><th>姓名</th><th>身分別</th><th>家庭狀況</th></tr>'+
   list.map((s,i)=>`<tr><td>${i+1}</td><td>${s.class_name||''}</td><td>${s.name}</td><td>${idText(s)}</td><td>${s.family_status||''}</td></tr>`).join('');}
 /* ===== 一鍵產出 Excel ===== */
 function activePass(key){return students.filter(s=>s.active!==false&&reviews[s.id]?.[key+'_pass'])}
-function idText(s){return (s.identities||[]).join('、')}
+function idText(s){return studentIds(s).join('、')}
 function buildExport(type){const sem=$('semester').value,f=fees();
  if(type==='idreport'){const list=reportList(),c=reportCounts(list);
   const aoa=[[`桃園市海湖國民小學${sem}學期弱勢生通過補助身分別提報表（午餐通過）`],
    ['編號','班級','學生姓名','身分別','家庭狀況']];
   list.forEach((s,i)=>aoa.push([i+1,s.class_name||'',s.name,idText(s),s.family_status||'']));
   aoa.push([],['各身分別人數小計','人數']);
-  Object.entries(c).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>aoa.push([k,v]));
+  ID_OPTIONS.filter(k=>c[k]).forEach(k=>aoa.push([k,c[k]]));
   aoa.push(['提報總人數',list.length]);
   return{name:'身分別提報表',aoa,merges:['A1:E1'],count:list.length}}
  if(type==='roster'||type==='lunch'){const list=activePass('lunch');
@@ -388,9 +430,9 @@ function buildExport(type){const sem=$('semester').value,f=fees();
  if(type==='moe'){const list=students.filter(s=>s.active!==false&&reviews[s.id]&&(reviews[s.id].book_pass||reviews[s.id].agency_pass));
   const aoa=[[`桃園市海湖國民小學${sem}學期教育部代收代辦費補助調查表`],
    ['導師姓名','學生姓名','性別(m/f)','原住民(1)','低收入戶(1)','中低收入戶(1)','家庭突遭變故(1)','A家長會費','B-2書籍費','C保費','小計','學校自籌(1)']];
-  list.forEach((s,i)=>{const ids=(s.identities||[]).join('、'),fam=s.family_status||'';
-   aoa.push([s.teacher||'',s.name,s.gender||'',ids.includes('原住民')?1:'',ids.includes('低收')&&!ids.includes('中低')?1:'',
-    ids.includes('中低')?1:'',fam.includes('突遭變故')?1:'',f.parent_fee,f.book_fee,f.insurance,{f:`SUM(H${i+3}:J${i+3})`},1])});
+  list.forEach((s,i)=>{const ids=studentIds(s),fam=s.family_status||'';
+   aoa.push([s.teacher||'',s.name,s.gender||'',ids.some(x=>x.includes('原住民'))?1:'',ids.some(x=>x.startsWith('低收/'))?1:'',
+    ids.some(x=>x.startsWith('中低/'))?1:'',(ids.some(x=>x.startsWith('突遭變故/'))||fam.includes('變故'))?1:'',f.parent_fee,f.book_fee,f.insurance,{f:`SUM(H${i+3}:J${i+3})`},1])});
   return{name:'教育部調查表',aoa,merges:['A1:L1'],count:list.length}}
  if(type==='bank'){const list=students.filter(s=>s.active!==false&&reviews[s.id]);
   const aoa=[[`桃園市海湖國民小學${sem}學期補助入帳清冊`],
