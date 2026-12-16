@@ -67,7 +67,18 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 <p><b>名單修改：</b><select id="bfAddSel"></select>
 <button class="primary" onclick="addBreakfast()">➕ 中途加入早餐</button>
 <span>取消請按該生列右邊「取消」；轉學停用後自動不出現在本表。歷史打勾紀錄保留。</span></p>
-<table id="bfTbl"></table>
+<div style="overflow-x:auto"><table id="bfTbl"></table></div>
+<h3>📊 每月與學期統計（領用次數，不顯示金額）</h3>
+<button class="primary" onclick="exportBfStats()">⬇️ 產出每月與學期統計 Excel</button>
+<div style="overflow-x:auto"><table id="bfStatsTbl"></table></div>
+<h3>⚙️ 供餐日設定（照原領用表）</h3>
+<p>暑假自動排除 7/1～8/29；寒假起迄、平日國定假日／補假／停課日不供餐鎖定；假日活動／補課日週六日開放打勾。</p>
+<label>寒假起 <input type="date" id="winterStart"></label> <label>寒假迄 <input type="date" id="winterEnd"></label>
+<button onclick="saveWinter()">儲存寒假</button>
+<p><b>不供餐日：</b><input type="date" id="holDate"> <input id="holReason" placeholder="事由（選填）"> <button onclick="addDay('holidays')">➕ 加入</button></p>
+<div id="holList"></div>
+<p><b>假日供餐日：</b><input type="date" id="actDate"> <input id="actName" placeholder="活動名稱（選填）"> <button onclick="addDay('activity_days')">➕ 加入</button></p>
+<div id="actList"></div>
 <p>點一下格子出現 ✓，再點一下取消。假日／停課日鎖定不供餐。本表不顯示金額。</p>
 </div></section>
 <section id="t-stats" class="hide"><div class="card"><h3>各身分別人數</h3><div id="idStats"></div>
@@ -151,8 +162,36 @@ async function saveStudent(){const row={student_no:$('f_no').value,class_name:$(
  if(!row.name)return alert('請填姓名');
  if(editId)await sb.from('subsidy_students').update(row).eq('id',editId);else await sb.from('subsidy_students').insert(row);
  clearForm();loadAll();}
-function isHoliday(d){const day=d.getDay();const iso=d.toISOString().slice(0,10);
- return day===0||day===6||(settings.holidays||[]).includes(iso)}
+function dayList(k){return (settings[k]||[]).map(x=>typeof x==='string'?{date:x,label:''}:x)}
+function isHoliday(d){const day=d.getDay();const iso=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+ const md=iso.slice(5);
+ if(md>='07-01'&&md<='08-29')return true; /* 暑假排除 */
+ const w=settings.winter_break||{};if(w.start&&w.end&&iso>=w.start&&iso<=w.end)return true;
+ if(dayList('holidays').some(x=>x.date===iso))return true;
+ if((day===0||day===6)&&!dayList('activity_days').some(x=>x.date===iso))return true;
+ return false}
+async function saveSetting(k,v){await sb.from('subsidy_settings').upsert({key:k,value:v});settings[k]=v;renderBreakfast()}
+async function saveWinter(){await saveSetting('winter_break',{start:$('winterStart').value,end:$('winterEnd').value})}
+async function addDay(k){const d=$(k==='holidays'?'holDate':'actDate').value;if(!d)return alert('請選日期');
+ const label=$(k==='holidays'?'holReason':'actName').value;const list=dayList(k).filter(x=>x.date!==d);list.push({date:d,label});list.sort((a,b)=>a.date.localeCompare(b.date));await saveSetting(k,list)}
+async function delDay(k,d){await saveSetting(k,dayList(k).filter(x=>x.date!==d))}
+function renderDaySettings(){const w=settings.winter_break||{};$('winterStart').value=w.start||'';$('winterEnd').value=w.end||'';
+ const fmt=(k,el)=>{$(el).innerHTML=dayList(k).map(x=>`<span class="stat">${x.date}${x.label?' '+x.label:''} <button onclick="delDay('${k}','${x.date}')">刪除</button></span>`).join('')||'（尚無）'};
+ fmt('holidays','holList');fmt('activity_days','actList')}
+function bfMonths(){const sem=$('semester').value;const yr=parseInt(sem)+1911; /* 115上=2026/8~2027/1 */
+ return [8,9,10,11,12,1,2,3,4,5,6].map(m=>({m,y:m>=8?yr:yr+1}))}
+function bfMonthCount(id,y,m){const p=`${y}-${String(m).padStart(2,'0')}-`;let n=0;checks.forEach(k=>{if(k.startsWith(id+'|'+p))n++});return n}
+function renderBfStats(){const ms=bfMonths();const pass=students.filter(s=>s.active!==false&&reviews[s.id]?.breakfast_pass);
+ let h='<tr><th>班級</th><th>姓名</th>'+ms.slice(0,6).map(x=>`<th>${x.m}月</th>`).join('')+'<th>上學期合計</th>'+ms.slice(6).map(x=>`<th>${x.m}月</th>`).join('')+'<th>下學期合計</th><th>全學年</th></tr>';
+ pass.forEach(s=>{const c=ms.map(x=>bfMonthCount(s.id,x.y,x.m));const up=c.slice(0,6).reduce((a,b)=>a+b,0),dn=c.slice(6).reduce((a,b)=>a+b,0);
+  h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td>`+c.slice(0,6).map(n=>`<td>${n}</td>`).join('')+`<td><b>${up}</b></td>`+c.slice(6).map(n=>`<td>${n}</td>`).join('')+`<td><b>${dn}</b></td><td><b>${up+dn}</b></td></tr>`});
+ $('bfStatsTbl').innerHTML=h}
+function exportBfStats(){const ms=bfMonths();const pass=students.filter(s=>s.active!==false&&reviews[s.id]?.breakfast_pass);
+ const aoa=[['班級','學生姓名',...ms.slice(0,6).map(x=>x.m+'月'),'上學期合計',...ms.slice(6).map(x=>x.m+'月'),'下學期合計','全學年']];
+ pass.forEach(s=>{const c=ms.map(x=>bfMonthCount(s.id,x.y,x.m));const up=c.slice(0,6).reduce((a,b)=>a+b,0),dn=c.slice(6).reduce((a,b)=>a+b,0);
+  aoa.push([s.class_name||'',s.name,...c.slice(0,6),up,...c.slice(6),dn,up+dn])});
+ const ws=XLSX.utils.aoa_to_sheet(aoa),wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'每月與學期統計');
+ XLSX.writeFile(wb,`幸福早餐每月與學期統計-${$('semester').value}.xlsx`)}
 function renderBreakfast(){const [y,m]=$('bfMonth').value.split('-').map(Number);if(!y)return;
  const days=new Date(y,m,0).getDate(),today=new Date().toISOString().slice(0,10),makeup=$('makeup').checked;
  let h='<tr><th>班級</th><th>姓名</th><th>本月領取</th><th>名單修改</th>';
@@ -167,7 +206,7 @@ function renderBreakfast(){const [y,m]=$('bfMonth').value.split('-').map(Number)
  $('bfTbl').innerHTML=h;
  const cand=students.filter(s=>s.active!==false&&!reviews[s.id]?.breakfast_pass);
  $('bfAddSel').innerHTML=cand.length?cand.map(s=>`<option value="${s.id}">${s.class_name||''} ${s.name}</option>`).join(''):'<option value="">（無可加入學生）</option>';
- $('bfInfo').textContent=`早餐通過 ${pass.length} 人`+(makeup?'（補登模式開啟）':'（僅限今日打勾）');}
+ renderBfStats();renderDaySettings();$('bfInfo').textContent=`早餐通過 ${pass.length} 人`+(makeup?'（補登模式開啟）':'（僅限今日打勾）');}
 async function toggleCheck(sid,iso){const k=sid+'|'+iso;
  if(checks.has(k)){await sb.from('subsidy_breakfast_checks').delete().eq('student_id',sid).eq('check_date',iso);checks.delete(k)}
  else{await sb.from('subsidy_breakfast_checks').insert({student_id:sid,check_date:iso,created_by:user.email});checks.add(k)}
