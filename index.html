@@ -26,14 +26,17 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 <button data-t="students" onclick="tab('students',this)">👧 學生主檔</button>
 <button data-t="breakfast" onclick="tab('breakfast',this)">🥣 幸福早餐領用</button>
 <button data-t="stats" onclick="tab('stats',this)">📊 身分別統計</button>
+<button data-t="export" onclick="tab('export',this)">🖨️ 產出表單／費用設定</button>
 <span id="who" style="align-self:center"></span>
 <button onclick="logout()">登出</button></nav>
 <main>
 <section id="t-master"><div class="card">
-學期 <input id="semester" value="115上" size="6" onchange="loadAll()">
+學期 <select id="semester" onchange="loadAll()"></select>
+<button class="primary" onclick="copyPrevSemester()">📋 複製上學期審核（援用）</button>
+<span id="copyInfo"></span>
 <span id="masterStats"></span>
 <table id="masterTbl"></table>
-<p>點格子切換申請／通過；金額依費用標準自動計算（午餐52×天數、早餐45×領用次數、代辦費補助800）。</p>
+<p>點格子切換申請／通過；金額依費用標準自動計算（午餐餐費×天數、早餐×領用次數、代辦費補助）。下學期援用上學期；新學年複製去年下學期並自動升年級、六年級畢業停用。。</p>
 </div></section>
 <section id="t-students" class="hide"><div class="card">
 <h3>📥 名單匯入（上傳原本的 Excel）</h3>
@@ -43,6 +46,9 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 <div id="impInfo"></div>
 </div><div class="card">
 <h3>新增／編輯學生（只輸入一次）</h3>
+<p><button onclick="transferIn()">➕ 轉進新增</button>
+<label><input type="checkbox" id="showInactive" onchange="loadAll()"> 顯示已停用（轉出／畢業）</label>
+<span>轉出請在名單按「轉出停用」；家庭突遭變故按「突遭變故」新增本學期審核。</span></p>
 <input id="f_no" placeholder="學號"><input id="f_class" placeholder="班級 例：一甲">
 <input id="f_name" placeholder="學生姓名"><select id="f_gender"><option value="">性別</option><option>m</option><option>f</option></select>
 <input id="f_teacher" placeholder="導師"><input id="f_parent" placeholder="家長">
@@ -63,6 +69,24 @@ input,select{padding:8px;border:1px solid #bcd;border-radius:8px;font-size:16px;
 </div></section>
 <section id="t-stats" class="hide"><div class="card"><h3>各身分別人數</h3><div id="idStats"></div>
 <h3>各補助通過人數</h3><div id="passStats"></div></div></section>
+<section id="t-export" class="hide">
+<div class="card"><h3>⚙️ 費用標準設定（存雲端，每學期改一次）</h3>
+<label>午餐天數 <input id="set_lunch_days" type="number" style="width:80px"></label>
+<label>午餐餐費 <input id="set_lunch_price" type="number" style="width:80px"></label>
+<label>早餐一餐 <input id="set_breakfast_price" type="number" style="width:80px"></label>
+<label>代辦費補助 <input id="set_agency_subsidy" type="number" style="width:90px"></label>
+<label>保費 <input id="set_insurance" type="number" style="width:80px"></label>
+<label>家長會費 <input id="set_parent_fee" type="number" style="width:80px"></label>
+<label>書籍費 <input id="set_book_fee" type="number" style="width:80px"></label>
+<button class="primary" onclick="saveFees()">儲存費用標準</button> <span id="feeInfo"></span></div>
+<div class="card"><h3>🖨️ 一鍵產出 Excel（依目前學期與通過名單）</h3>
+<button class="primary" onclick="exportExcel('roster')">印領清冊</button>
+<button onclick="exportExcel('lunch')">午餐清冊</button>
+<button onclick="exportExcel('moe')">教育部調查表</button>
+<button onclick="exportExcel('bank')">入帳清冊</button>
+<button onclick="exportExcel('notice')">通知單</button>
+<p>印領清冊照原格式：編號／班級／學生姓名／身分類別／家庭狀況／天數／餐費／金額，天數與餐費依上方設定（預設 84 天 × 52 元）。</p>
+<div id="expInfo"></div></div></section>
 </main></div>
 <script>
 const sb=supabase.createClient(APP_CONFIG.SUPABASE_URL,APP_CONFIG.SUPABASE_ANON_KEY);
@@ -71,15 +95,17 @@ const $=id=>document.getElementById(id);
 async function login(){await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname,queryParams:{hd:APP_CONFIG.SCHOOL_DOMAIN}}})}
 async function logout(){await sb.auth.signOut();location.reload()}
 function tab(t,btn){document.querySelectorAll('nav button[data-t]').forEach(b=>b.classList.toggle('on',b===btn));
-['master','students','breakfast','stats'].forEach(x=>$('t-'+x).classList.toggle('hide',x!==t));}
+['master','students','breakfast','stats','export'].forEach(x=>$('t-'+x).classList.toggle('hide',x!==t));}
 async function init(){const {data}=await sb.auth.getSession();user=data.session?.user;
  if(!user)return;
  const {data:allow}=await sb.from('subsidy_allowed_users').select('email').ilike('email',user.email);
  if(!allow?.length){$('login').innerHTML='<p>此帳號（'+user.email+'）不在允許名單，請聯絡資訊組長。</p><button onclick="logout()">登出</button>';return}
  $('login').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=user.email;
- $('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
+ buildSemesters();$('bfMonth').value=new Date().toISOString().slice(0,7);await loadAll();}
 async function loadAll(){const sem=$('semester').value;$('impSem').textContent=sem;
- students=(await sb.from('subsidy_students').select('*').eq('active',true).order('class_name').order('name')).data||[];
+ let q=sb.from('subsidy_students').select('*').order('class_name').order('name');
+ if(!$('showInactive')?.checked)q=q.eq('active',true);
+ students=(await q).data||[];
  const rv=(await sb.from('subsidy_reviews').select('*').eq('semester',sem)).data||[];
  reviews={};rv.forEach(r=>reviews[r.student_id]=r);
  const ck=(await sb.from('subsidy_breakfast_checks').select('*')).data||[];
@@ -87,13 +113,13 @@ async function loadAll(){const sem=$('semester').value;$('impSem').textContent=s
  const st=(await sb.from('subsidy_settings').select('*')).data||[];
  settings={};st.forEach(s=>settings[s.key]=s.value);
  $('makeup').checked=!!settings.makeup_open;
- renderMaster();renderStudents();renderBreakfast();renderStats();}
+ renderMaster();renderStudents();renderBreakfast();renderStats();renderFees();}
 function bfCount(id){let n=0;checks.forEach(k=>{if(k.startsWith(id+'|'))n++});return n}
-function amount(s){const r=reviews[s.id]||{},f=settings.fees||{lunch_price:52,breakfast_price:45,agency_subsidy:800};
- return (r.breakfast_pass?bfCount(s.id)*(f.breakfast_price||45):0)+(r.agency_pass?(f.agency_subsidy||800):0)}
+function amount(s){const r=reviews[s.id]||{},f=fees();
+ return (r.lunch_pass?(f.lunch_days||84)*(f.lunch_price||52):0)+(r.breakfast_pass?bfCount(s.id)*(f.breakfast_price||45):0)+(r.book_pass?(f.book_fee||0):0)+(r.agency_pass?(f.agency_subsidy||800):0)}
 const ITEMS=[['breakfast','早餐'],['lunch','午餐'],['book','書籍費'],['agency','代辦費']];
 function renderMaster(){let h='<tr><th>班級</th><th>姓名</th><th>身分別</th>'+ITEMS.map(i=>`<th>${i[1]}申請</th><th>${i[1]}通過</th>`).join('')+'<th>早餐領用</th><th>每生金額</th></tr>';
- students.forEach(s=>{const r=reviews[s.id]||{};h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${(s.identities||[]).join('、')}</td>`+
+ students.filter(s=>s.active!==false).forEach(s=>{const r=reviews[s.id]||{};h+=`<tr><td>${s.class_name||''}</td><td>${s.name}</td><td>${(s.identities||[]).join('、')}</td>`+
   ITEMS.map(([k])=>['apply','pass'].map(a=>{const col=k+'_'+a;return `<td class="chk ${r[col]?'yes':''}" onclick="toggleReview('${s.id}','${col}')">${r[col]?'✓':''}</td>`}).join('')).join('')+
   `<td>${bfCount(s.id)}</td><td>${amount(s).toLocaleString()}</td></tr>`});
  $('masterTbl').innerHTML=h;
@@ -101,9 +127,11 @@ function renderMaster(){let h='<tr><th>班級</th><th>姓名</th><th>身分別</
 async function toggleReview(sid,col){const sem=$('semester').value;let r=reviews[sid];
  if(!r){const {data}=await sb.from('subsidy_reviews').insert({student_id:sid,semester:sem}).select().single();r=data;reviews[sid]=r}
  const {data}=await sb.from('subsidy_reviews').update({[col]:!r[col]}).eq('id',r.id).select().single();reviews[sid]=data;renderMaster();renderStats();}
-function renderStudents(){$('stuTbl').innerHTML='<tr><th>學號</th><th>班級</th><th>姓名</th><th>導師</th><th>身分別</th><th></th></tr>'+
+function renderStudents(){$('stuTbl').innerHTML='<tr><th>學號</th><th>班級</th><th>姓名</th><th>導師</th><th>身分別</th><th>操作</th></tr>'+
  students.map(s=>`<tr><td>${s.student_no||''}</td><td>${s.class_name||''}</td><td>${s.name}</td><td>${s.teacher||''}</td><td>${(s.identities||[]).join('、')}</td>
- <td><button onclick='editStudent(${JSON.stringify(s.id)})'>編輯</button></td></tr>`).join('')}
+ <td><button onclick='editStudent(${JSON.stringify(s.id)})'>編輯</button>
+ ${s.active===false?`<button onclick="setActive('${s.id}',true)">恢復</button>`:`<button onclick="setActive('${s.id}',false)">轉出停用</button>`}
+ <button onclick="hardship('${s.id}')">突遭變故</button></td></tr>`).join('')}
 function editStudent(id){const s=students.find(x=>x.id===id);editId=id;
  const m={f_no:'student_no',f_class:'class_name',f_name:'name',f_gender:'gender',f_teacher:'teacher',f_parent:'parent_name',f_family:'family_status',f_income:'annual_income',f_docs:'documents',f_bankname:'bank_name',f_bankid:'bank_id_no',f_branch:'bank_branch',f_account:'bank_account'};
  for(const k in m)$(k).value=s[m[k]]||'';$('f_ids').value=(s.identities||[]).join(',');}
@@ -210,5 +238,97 @@ async function doImport(){if(!importRows?.length)return;
  $('impInfo').innerHTML=`<span class="stat">匯入完成：新增 ${ins} 筆、更新 ${upd} 筆、略過 ${skip} 筆（學期 ${sem}）</span>`;
  $('impBtn').disabled=false;$('impBtn').classList.add('hide');importRows=null;$('impFile').value='';
  await loadAll();}
+/* ===== 萬年學期 ===== */
+function buildSemesters(){const roc=new Date().getFullYear()-1911;let opts='';
+ for(let y=roc-2;y<=roc+5;y++)for(const t of['上','下'])opts+=`<option>${y}${t}</option>`;
+ $('semester').innerHTML=opts;
+ const m=new Date().getMonth()+1;$('semester').value=(m>=8?roc+'上':(m===1?roc-1+'上':roc-1+'下'));}
+function prevSemester(sem){const y=+sem.slice(0,-1),t=sem.slice(-1);
+ return t==='下'?y+'上':(y-1)+'下';}
+const GRADE={'一':'二','二':'三','三':'四','四':'五','五':'六'};
+function gradeUpClass(cls){if(!cls)return{cls,grad:false};
+ const g=cls[0];if(g==='六')return{cls,grad:true};
+ if(GRADE[g])return{cls:GRADE[g]+cls.slice(1),grad:false};
+ return{cls,grad:false};}
+async function copyPrevSemester(){const sem=$('semester').value,prev=prevSemester(sem);
+ const isNewYear=sem.endsWith('上');
+ if(!confirm(`將 ${prev} 審核援用到 ${sem}？`+(isNewYear?'\n新學年：年級自動升一級，六年級畢業標停用。':'\n下學期援用上學期名單。')+'\n已存在的審核不覆蓋。'))return;
+ $('copyInfo').textContent='複製中…';
+ const all=(await sb.from('subsidy_students').select('*')).data||[];
+ const byId={};all.forEach(s=>byId[s.id]=s);
+ const src=(await sb.from('subsidy_reviews').select('*').eq('semester',prev)).data||[];
+ let copied=0,grad=0,skip=0;
+ for(const r of src){const stu=byId[r.student_id];if(!stu||stu.active===false){skip++;continue}
+  if(reviews[r.student_id]){skip++;continue}
+  if(isNewYear){const up=gradeUpClass(stu.class_name||'');
+   if(up.grad){await sb.from('subsidy_students').update({active:false}).eq('id',stu.id);grad++;continue}
+   if(up.cls!==stu.class_name)await sb.from('subsidy_students').update({class_name:up.cls}).eq('id',stu.id);}
+  const{error}=await sb.from('subsidy_reviews').insert({student_id:r.student_id,semester:sem,
+   breakfast_apply:r.breakfast_apply,breakfast_pass:r.breakfast_pass,lunch_apply:r.lunch_apply,
+   lunch_pass:r.lunch_pass,book_apply:r.book_apply,book_pass:r.book_pass,
+   agency_apply:r.agency_apply,agency_pass:r.agency_pass});
+  if(error)skip++;else copied++;}
+ $('copyInfo').innerHTML=`<span class="stat">${prev}→${sem}：複製 ${copied} 筆、畢業停用 ${grad} 人、略過 ${skip} 筆</span>`;
+ await loadAll();}
+function transferIn(){clearForm();$('f_class').focus();alert('轉進新增：填班級、姓名等資料後按儲存，再到大總表勾申請／通過。')}
+async function setActive(id,on){if(!on&&!confirm('確定轉出停用？歷史資料保留，可勾「顯示已停用」恢復。'))return;
+ await sb.from('subsidy_students').update({active:on}).eq('id',id);loadAll();}
+async function hardship(id){const s=students.find(x=>x.id===id);if(!s)return;
+ if(!confirm(`將 ${s.name} 列入家庭突遭變故，新增 ${$('semester').value} 審核（早餐／午餐申請）？`))return;
+ const fam=(s.family_status||'').includes('突遭變故')?s.family_status:((s.family_status?s.family_status+'、':'')+'家庭突遭變故');
+ await sb.from('subsidy_students').update({family_status:fam}).eq('id',id);
+ const r=reviews[id]||{};
+ await sb.from('subsidy_reviews').upsert({student_id:id,semester:$('semester').value,
+  breakfast_apply:true,lunch_apply:true,breakfast_pass:!!r.breakfast_pass,lunch_pass:!!r.lunch_pass,
+  book_apply:!!r.book_apply,book_pass:!!r.book_pass,agency_apply:!!r.agency_apply,agency_pass:!!r.agency_pass},
+  {onConflict:'student_id,semester'});
+ loadAll();}
+/* ===== 費用標準 ===== */
+const FEE_DEFAULTS={lunch_days:84,lunch_price:52,breakfast_price:45,agency_subsidy:800,insurance:233,parent_fee:100,book_fee:500};
+function fees(){return{...FEE_DEFAULTS,...(settings.fees||{})}}
+function renderFees(){const f=fees();for(const k in FEE_DEFAULTS){const el=$('set_'+k);if(el)el.value=f[k]}}
+async function saveFees(){const f={};for(const k in FEE_DEFAULTS)f[k]=+$('set_'+k).value||0;
+ const{error}=await sb.from('subsidy_settings').upsert({key:'fees',value:f});
+ $('feeInfo').textContent=error?'儲存失敗：'+error.message:'已儲存';if(!error){settings.fees=f;renderMaster()}}
+/* ===== 一鍵產出 Excel ===== */
+function activePass(key){return students.filter(s=>s.active!==false&&reviews[s.id]?.[key+'_pass'])}
+function idText(s){return (s.identities||[]).join('、')}
+function buildExport(type){const sem=$('semester').value,f=fees();
+ if(type==='roster'||type==='lunch'){const list=activePass('lunch');
+  const title=type==='roster'?`桃園市海湖國民小學申請${sem}學期國民中小學無力支付午餐費學生補助款清冊（印領清冊）`
+   :`桃園市海湖國民小學${sem}學期午餐補助清冊`;
+  const aoa=[[title],['編號','班級','學生姓名','身分類別','家庭狀況','天數','餐費','金額']];
+  list.forEach((s,i)=>aoa.push([i+1,s.class_name||'',s.name,idText(s),s.family_status||'',f.lunch_days,f.lunch_price,{f:`F${i+3}*G${i+3}`}]));
+  aoa.push(['合計','','','','','', '',{f:`SUM(H3:H${list.length+2})`}]);
+  return{name:type==='roster'?'印領清冊':'午餐清冊',aoa,merges:['A1:H1'],count:list.length}}
+ if(type==='moe'){const list=students.filter(s=>s.active!==false&&reviews[s.id]&&(reviews[s.id].book_pass||reviews[s.id].agency_pass));
+  const aoa=[[`桃園市海湖國民小學${sem}學期教育部代收代辦費補助調查表`],
+   ['導師姓名','學生姓名','性別(m/f)','原住民(1)','低收入戶(1)','中低收入戶(1)','家庭突遭變故(1)','A家長會費','B-2書籍費','C保費','小計','學校自籌(1)']];
+  list.forEach((s,i)=>{const ids=(s.identities||[]).join('、'),fam=s.family_status||'';
+   aoa.push([s.teacher||'',s.name,s.gender||'',ids.includes('原住民')?1:'',ids.includes('低收')&&!ids.includes('中低')?1:'',
+    ids.includes('中低')?1:'',fam.includes('突遭變故')?1:'',f.parent_fee,f.book_fee,f.insurance,{f:`SUM(H${i+3}:J${i+3})`},1])});
+  return{name:'教育部調查表',aoa,merges:['A1:L1'],count:list.length}}
+ if(type==='bank'){const list=students.filter(s=>s.active!==false&&reviews[s.id]);
+  const aoa=[[`桃園市海湖國民小學${sem}學期補助入帳清冊`],
+   ['編號','學號','班級','學生姓名','身分類別','存摺姓名','身分證字號','局號','帳號','補助總額']];
+  list.forEach((s,i)=>aoa.push([i+1,s.student_no||'',s.class_name||'',s.name,idText(s),s.bank_name||'',s.bank_id_no||'',s.bank_branch||'',s.bank_account||'',amount(s)]));
+  aoa.push(['合計','','','','','','','','',{f:`SUM(J3:J${list.length+2})`}]);
+  return{name:'入帳清冊',aoa,merges:['A1:J1'],count:list.length}}
+ const list=students.filter(s=>s.active!==false&&reviews[s.id]);
+ const aoa=[[`桃園市海湖國民小學${sem}學期就學費用補助通知單`],
+  ['編號','班級','學生姓名','身分類別','早餐','午餐','書籍費','代辦費','補助總額']];
+ list.forEach((s,i)=>{const r=reviews[s.id]||{};
+  aoa.push([i+1,s.class_name||'',s.name,idText(s),r.breakfast_pass?'通過':'',r.lunch_pass?'通過':'',
+   r.book_pass?'通過':'',r.agency_pass?'通過':'',amount(s)])});
+ return{name:'通知單',aoa,merges:['A1:I1'],count:list.length}}
+function exportExcel(type){const ex=buildExport(type);
+ if(!ex.count){$('expInfo').textContent='目前學期沒有符合的通過名單，未產出。';return}
+ const ws=XLSX.utils.aoa_to_sheet(ex.aoa);
+ ws['!merges']=ex.merges.map(m=>XLSX.utils.decode_range(m));
+ ws['!cols']=[{wch:8},{wch:12},{wch:14},{wch:22},{wch:18},{wch:10},{wch:10},{wch:12},{wch:12},{wch:14},{wch:10},{wch:12}];
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,ex.name);
+ XLSX.writeFile(wb,`${ex.name}-${$('semester').value}.xlsx`);
+ $('expInfo').innerHTML=`<span class="stat">已產出 ${ex.name}：${ex.count} 人</span>`;}
+
 init();
 </script></body></html>
